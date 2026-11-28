@@ -78,7 +78,13 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist/release | Out-Null
-          $signed = Get-ChildItem -Path dist/signed -Filter "*.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          $signedZip = Get-ChildItem -Path dist/signed -Filter "*.zip" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($signedZip) {
+            Expand-Archive -Path $signedZip.FullName -DestinationPath dist/signed-unpacked -Force
+            $signed = Get-ChildItem -Path dist/signed-unpacked -Filter "*.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          } else {
+            $signed = Get-ChildItem -Path dist/signed -Filter "*.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
           if ($signed) {
             Copy-Item $signed.FullName dist/release/SoulZone-Launcher.exe
             $sig = Get-AuthenticodeSignature dist/release/SoulZone-Launcher.exe
