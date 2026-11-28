@@ -1,0 +1,107 @@
+name: Release & Code Signing (SignPath Foundation)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag (e.g. v2.17)'
+        required: true
+        default: 'v2.17'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.release_tag }}" } else { "${{ github.ref_name }}" }
+          "tag_name=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build SoulZone-Launcher (Release x64, deterministic)
+        run: dotnet build SoulZone-Launcher.csproj -c Release
+
+      - name: Stage unsigned executable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/unsigned | Out-Null
+          Copy-Item bin/Release/SoulZone-Launcher.exe dist/unsigned/SoulZone-Launcher.exe
+
+      - name: Upload unsigned artifact for SignPath
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-launcher
+          path: dist/unsigned/SoulZone-Launcher.exe
+
+  sign-and-publish:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - name: Download unsigned artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: unsigned-launcher
+          path: dist/unsigned
+
+      - name: Submit Authenticode signing request (SignPath Foundation)
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
+          organization-id: '${{ vars.SIGNPATH_ORGANIZATION_ID }}'
+          project-slug: '${{ vars.SIGNPATH_PROJECT_SLUG || ''soulzone-launcher'' }}'
+          signing-policy-slug: '${{ vars.SIGNPATH_POLICY_SLUG || ''release-signing'' }}'
+          github-artifact-id: '${{ needs.build.outputs.artifact_id }}'
+          wait-for-completion: true
+          output-artifact-directory: 'dist/signed'
+
+      - name: Prepare final release files & verify Authenticode signature
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/release | Out-Null
+          $signed = Get-ChildItem -Path dist/signed -Filter "*.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($signed) {
+            Copy-Item $signed.FullName dist/release/SoulZone-Launcher.exe
+            $sig = Get-AuthenticodeSignature dist/release/SoulZone-Launcher.exe
+            Write-Host "Authenticode Status: $($sig.Status) | Signer: $($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne "Valid") {
+              throw "Authenticode signature verification failed: $($sig.Status)"
+            }
+          } else {
+            Write-Host "::warning::SignPath variables not configured yet — publishing unsigned build."
+            Copy-Item dist/unsigned/SoulZone-Launcher.exe dist/release/SoulZone-Launcher.exe
+          }
+          $hash = (Get-FileHash dist/release/SoulZone-Launcher.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  SoulZone-Launcher.exe" | Out-File -Encoding ascii dist/release/SHA256SUMS.txt
+          Write-Host "Release SHA-256: $hash"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build.outputs.tag_name }}
+          name: Soul Zone Launcher ${{ needs.build.outputs.tag_name }}
+          body: |
+            Automated build of **Soul Zone Launcher** from open-source repository on GitHub-hosted Windows runners.
+            Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+          files: |
+            dist/release/SoulZone-Launcher.exe
+            dist/release/SHA256SUMS.txt

@@ -1,0 +1,42 @@
+name: Build CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build SoulZone-Launcher (Release x64, deterministic)
+        run: dotnet build SoulZone-Launcher.csproj -c Release
+
+      - name: Stage build output & SHA-256
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item bin/Release/SoulZone-Launcher.exe dist/SoulZone-Launcher.exe
+          $hash = (Get-FileHash dist/SoulZone-Launcher.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  SoulZone-Launcher.exe" | Out-File -Encoding ascii dist/SHA256SUMS.txt
+          Write-Host "Built dist/SoulZone-Launcher.exe (SHA-256: $hash)"
+
+      - name: Upload CI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SoulZone-Launcher-CI
+          path: |
+            dist/SoulZone-Launcher.exe
+            dist/SHA256SUMS.txt
